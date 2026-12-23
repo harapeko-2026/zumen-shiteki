@@ -1,0 +1,12 @@
+{
+  "navigationFallback": {
+    "rewrite": "/index.html",
+    "exclude": ["/_framework/*", "/css/*", "/js/*", "/lib/*", "*.{png,jpg,ico,json}"]
+  },
+  "mimeTypes": {
+    ".bcmap": "application/octet-stream",
+    ".pfb": "application/octet-stream",
+    ".wasm": "application/wasm",
+    ".dat": "application/octet-stream"
+  }
+}
