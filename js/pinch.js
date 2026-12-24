@@ -1,12 +1,12 @@
-// pinch.js v4 - iPad pinch zoom + PC mouse-wheel zoom
-// Uses Inspect.razor v3 bridge: [JSInvokable] PinchSetZoom / pinchZoomBridge.*
+// pinch.js v5 - iPad pinch zoom + PC mouse-wheel zoom
+// v5: % label is found by ".zoom-label" (new top toolbar layout)
 (function () {
   "use strict";
-  const MIN = 0.1, MAX = 8;          // same range as SetZoom in Inspect.razor
-  const WHEEL_STEP = 1.1;            // one wheel notch = 10%
-  const WHEEL_COMMIT_MS = 180;       // redraw after the wheel stops
+  const MIN = 0.1, MAX = 8;
+  const WHEEL_STEP = 1.1;
+  const WHEEL_COMMIT_MS = 180;
   let viewer = null, dotnet = null;
-  let gesture = null;                // active pinch or wheel session
+  let gesture = null;
   let anchor = null, committing = false, wheelTimer = null;
 
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -15,26 +15,27 @@
   const sheet = () => viewer && viewer.querySelector(".sheet");
 
   function zoomLabel() {
+    const el = document.querySelector(".zoom-label");
+    if (el) return el;
     const bar = viewer?.parentElement?.querySelector(".view-bar");
-    for (const el of bar?.querySelectorAll(".pill span") || []) {
-      if (/^\d+(\.\d+)?%$/.test(el.textContent.trim())) return el;
+    for (const s of bar?.querySelectorAll(".pill span") || []) {
+      if (/^\d+(\.\d+)?%$/.test(s.textContent.trim())) return s;
     }
     return null;
   }
   function currentZoom() {
     const el = zoomLabel();
-    return el ? Number(el.textContent.trim().replace("%", "")) / 100 : 1;
+    const n = el ? parseFloat(el.textContent) : NaN;
+    return isFinite(n) && n > 0 ? n / 100 : 1;
   }
   function showZoom(z) { const el = zoomLabel(); if (el) el.textContent = Math.round(z * 100) + "%"; }
 
-  // start a zoom session anchored at screen point (x, y)
   function begin(x, y) {
     const el = sheet();
     if (!el) return null;
     const r = el.getBoundingClientRect(), z = currentZoom();
     return { el, z0: z, zoom: z, fx: clamp((x - r.left) / r.width, 0, 1), fy: clamp((y - r.top) / r.height, 0, 1), x, y };
   }
-  // preview with CSS scale, keep the anchor point under the cursor / fingers
   function preview(g) {
     g.el.style.transformOrigin = "0 0";
     g.el.style.transform = `scale(${g.zoom / g.z0})`;
@@ -43,9 +44,8 @@
     viewer.scrollTop += r.top + g.fy * r.height - g.y;
     showZoom(g.zoom);
   }
-  // hand the exact zoom to Blazor (re-renders the PDF sharply)
   async function commit(g) {
-    if (!dotnet) return;
+    if (!dotnet) { g.el.style.transform = ""; return; }
     committing = true;
     anchor = { fx: g.fx, fy: g.fy, x: g.x, y: g.y };
     try {
@@ -59,7 +59,6 @@
     }
   }
 
-  // ---------- iPad: two-finger pinch ----------
   function touchStart(e) {
     if (!viewer || !viewer.contains(e.target) || e.touches.length !== 2 || committing) return;
     const m = midpoint(e.touches);
@@ -83,7 +82,6 @@
     commit(g);
   }
 
-  // ---------- PC: mouse wheel ----------
   function wheel(e) {
     if (!viewer || !viewer.contains(e.target) || committing) return;
     if (!sheet()) return;
@@ -96,7 +94,6 @@
     }
     const g = gesture;
     g.x = e.clientX; g.y = e.clientY;
-    // deltaY < 0 = wheel up = zoom in. Trackpads send small deltas, so scale by size.
     const notches = clamp(-e.deltaY / (e.deltaMode === 1 ? 3 : 100), -5, 5);
     g.zoom = clamp(g.zoom * Math.pow(WHEEL_STEP, notches), MIN, MAX);
     preview(g);
@@ -122,11 +119,10 @@
   document.addEventListener("touchmove", touchMove, { capture: true, passive: false });
   document.addEventListener("touchend", touchEnd, { capture: true, passive: false });
   document.addEventListener("touchcancel", touchEnd, { capture: true, passive: false });
-  document.addEventListener("wheel", wheel, { capture: true, passive: false });
+  window.addEventListener("wheel", wheel, { capture: true, passive: false });
   for (const t of ["gesturestart", "gesturechange", "gestureend"]) {
     document.addEventListener(t, e => { if (gesture) e.preventDefault(); }, { passive: false });
   }
-  // stop the one-finger drag pan from reacting while two fingers are down
   for (const t of ["pointerdown", "pointermove"]) {
     window.addEventListener(t, e => {
       if (e.pointerType === "touch" && gesture && gesture.kind === "pinch") e.stopImmediatePropagation();
@@ -138,6 +134,8 @@
     reposition,
     unregister(v) {
       if (viewer === v) { viewer = null; dotnet = null; gesture = null; anchor = null; clearTimeout(wheelTimer); }
-    }
+    },
+    // F12 で状態確認用: pinchZoomBridge.status()
+    status() { return { viewer: !!viewer, dotnet: !!dotnet, sheet: !!sheet(), zoom: currentZoom() }; }
   };
 })();
