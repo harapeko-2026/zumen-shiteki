@@ -1,141 +1,106 @@
-// pinch.js v5 - iPad pinch zoom + PC mouse-wheel zoom
-// v5: % label is found by ".zoom-label" (new top toolbar layout)
-(function () {
-  "use strict";
+// ZumenShiteki smooth zoom v6. Replaces wwwroot/js/pinch.js.
+// Requires Inspect.razor: pinchZoomBridge.register(viewerEl,selfRef),
+// [JSInvokable] PinchSetZoom(double), pinchZoomBridge.reposition().
+(() => {
+  'use strict';
   const MIN = 0.1, MAX = 8;
-  const WHEEL_STEP = 1.1;
-  const WHEEL_COMMIT_MS = 180;
-  let viewer = null, dotnet = null;
-  let gesture = null;
-  let anchor = null, committing = false, wheelTimer = null;
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  let viewer = null, dotnet = null, state = null, raf = 0, wheelTimer = 0, anchor = null, committing = false;
+  const sheet = () => viewer?.querySelector('.sheet');
+  const label = () => document.querySelector('.inspect .zoom-label') ||
+    [...document.querySelectorAll('.inspect .view-bar .pill span')].find(e => /^\d+(\.\d+)?%$/.test(e.textContent.trim()));
+  function readZoom() { const n = parseFloat(label()?.textContent || '100'); return Number.isFinite(n) ? clamp(n / 100, MIN, MAX) : 1; }
+  function writeZoom(z) { const e = label(); if (e) e.textContent = `${Math.round(z * 100)}%`; }
+  const dist = t => Math.hypot(t[0].clientX-t[1].clientX, t[0].clientY-t[1].clientY);
+  const mid = t => ({x:(t[0].clientX+t[1].clientX)/2, y:(t[0].clientY+t[1].clientY)/2});
 
-  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
-  const distance = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-  const midpoint = t => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
-  const sheet = () => viewer && viewer.querySelector(".sheet");
-
-  function zoomLabel() {
-    const el = document.querySelector(".zoom-label");
-    if (el) return el;
-    const bar = viewer?.parentElement?.querySelector(".view-bar");
-    for (const s of bar?.querySelectorAll(".pill span") || []) {
-      if (/^\d+(\.\d+)?%$/.test(s.textContent.trim())) return s;
-    }
-    return null;
+  function start(x,y,kind) {
+    if (!viewer || !dotnet || !sheet() || committing) return null;
+    const el=sheet(), r=el.getBoundingClientRect(), z=readZoom();
+    const s={kind,el,z0:z,target:z,shown:z, x,y,x0:x,y0:y,
+      localX:clamp(x-r.left,0,r.width),localY:clamp(y-r.top,0,r.height),
+      scrollX:viewer.scrollLeft,scrollY:viewer.scrollTop, raf:0};
+    state=s; return s;
   }
-  function currentZoom() {
-    const el = zoomLabel();
-    const n = el ? parseFloat(el.textContent) : NaN;
-    return isFinite(n) && n > 0 ? n / 100 : 1;
+  function draw(s) {
+    if (state!==s) return;
+    // Interpolate only wheel motion. Pinch follows fingers without lag.
+    s.shown = s.kind==='wheel' ? s.shown+(s.target-s.shown)*0.32 : s.target;
+    if (Math.abs(s.target-s.shown)<0.0002) s.shown=s.target;
+    const scale=s.shown/s.z0;
+    s.el.style.transformOrigin='0 0';
+    s.el.style.transform=`scale(${scale})`;
+    viewer.scrollLeft=s.scrollX+s.localX*(scale-1)-(s.x-s.x0);
+    viewer.scrollTop=s.scrollY+s.localY*(scale-1)-(s.y-s.y0);
+    writeZoom(s.shown);
+    if (s.kind==='wheel' && s.shown!==s.target) raf=requestAnimationFrame(()=>draw(s));
+    else raf=0;
   }
-  function showZoom(z) { const el = zoomLabel(); if (el) el.textContent = Math.round(z * 100) + "%"; }
-
-  function begin(x, y) {
-    const el = sheet();
-    if (!el) return null;
-    const r = el.getBoundingClientRect(), z = currentZoom();
-    return { el, z0: z, zoom: z, fx: clamp((x - r.left) / r.width, 0, 1), fy: clamp((y - r.top) / r.height, 0, 1), x, y };
+  function schedule(s) { if (!raf) raf=requestAnimationFrame(()=>draw(s)); }
+  async function finish(s) {
+    if (state!==s || committing) return;
+    clearTimeout(wheelTimer); wheelTimer=0;
+    if (raf) { cancelAnimationFrame(raf); raf=0; }
+    s.shown=s.target; draw(s);
+    state=null; committing=true;
+    const r=s.el.getBoundingClientRect();
+    anchor={x:s.x,y:s.y,fx:clamp((s.x-r.left)/r.width,0,1),fy:clamp((s.y-r.top)/r.height,0,1)};
+    try { await dotnet.invokeMethodAsync('PinchSetZoom',s.target); }
+    catch(e) { console.error('PinchSetZoom failed',e); anchor=null; }
+    finally { s.el.style.transform=''; committing=false; }
   }
-  function preview(g) {
-    g.el.style.transformOrigin = "0 0";
-    g.el.style.transform = `scale(${g.zoom / g.z0})`;
-    const r = g.el.getBoundingClientRect();
-    viewer.scrollLeft += r.left + g.fx * r.width - g.x;
-    viewer.scrollTop += r.top + g.fy * r.height - g.y;
-    showZoom(g.zoom);
-  }
-  async function commit(g) {
-    if (!dotnet) { g.el.style.transform = ""; return; }
-    committing = true;
-    anchor = { fx: g.fx, fy: g.fy, x: g.x, y: g.y };
-    try {
-      await dotnet.invokeMethodAsync("PinchSetZoom", g.zoom);
-    } catch (err) {
-      console.error("Zoom failed", err);
-      anchor = null;
-    } finally {
-      g.el.style.transform = "";
-      committing = false;
-    }
-  }
-
-  function touchStart(e) {
-    if (!viewer || !viewer.contains(e.target) || e.touches.length !== 2 || committing) return;
-    const m = midpoint(e.touches);
-    const g = begin(m.x, m.y);
-    if (!g) return;
+  function onWheel(e) {
+    if (!viewer?.contains(e.target) || !sheet() || !dotnet) return;
     e.preventDefault();
-    g.kind = "pinch"; g.d0 = distance(e.touches) || 1;
-    gesture = g;
-  }
-  function touchMove(e) {
-    if (!gesture || gesture.kind !== "pinch" || e.touches.length !== 2) return;
-    e.preventDefault();
-    const m = midpoint(e.touches);
-    gesture.x = m.x; gesture.y = m.y;
-    gesture.zoom = clamp(gesture.z0 * distance(e.touches) / gesture.d0, MIN, MAX);
-    preview(gesture);
-  }
-  function touchEnd(e) {
-    if (!gesture || gesture.kind !== "pinch" || e.touches.length >= 2) return;
-    const g = gesture; gesture = null;
-    commit(g);
-  }
-
-  function wheel(e) {
-    if (!viewer || !viewer.contains(e.target) || committing) return;
-    if (!sheet()) return;
-    e.preventDefault();
-    if (!gesture || gesture.kind !== "wheel") {
-      const g = begin(e.clientX, e.clientY);
-      if (!g) return;
-      g.kind = "wheel";
-      gesture = g;
-    }
-    const g = gesture;
-    g.x = e.clientX; g.y = e.clientY;
-    const notches = clamp(-e.deltaY / (e.deltaMode === 1 ? 3 : 100), -5, 5);
-    g.zoom = clamp(g.zoom * Math.pow(WHEEL_STEP, notches), MIN, MAX);
-    preview(g);
+    if (committing || (state && state.kind==='pinch')) return;
+    let s=state;
+    if (!s) s=start(e.clientX,e.clientY,'wheel');
+    if (!s) return;
+    // Mouse wheels and touchpads: small deltas yield small steps.
+    const dy=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?400:1);
+    s.target=clamp(s.target*Math.exp(-clamp(dy,-300,300)*0.0015),MIN,MAX);
+    schedule(s);
     clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => {
-      if (gesture === g) { gesture = null; commit(g); }
-    }, WHEEL_COMMIT_MS);
+    wheelTimer=setTimeout(()=>finish(s),240);
   }
-
+  function onStart(e) {
+    if (e.touches.length!==2 || !viewer?.contains(e.target) || committing) return;
+    const m=mid(e.touches); const s=start(m.x,m.y,'pinch');
+    if (!s) return;
+    e.preventDefault(); s.distance=dist(e.touches)||1;
+  }
+  function onMove(e) {
+    const s=state;
+    if (!s || s.kind!=='pinch' || e.touches.length!==2) return;
+    e.preventDefault(); const m=mid(e.touches);
+    s.x=m.x; s.y=m.y;
+    s.target=clamp(s.z0*dist(e.touches)/s.distance,MIN,MAX);
+    schedule(s);
+  }
+  function onEnd(e) {
+    const s=state;
+    if (s?.kind==='pinch' && e.touches.length<2) finish(s);
+  }
   function reposition() {
     if (!anchor || !viewer) return;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const el = sheet();
-      if (!anchor || !el) { anchor = null; return; }
-      const r = el.getBoundingClientRect();
-      viewer.scrollLeft += r.left + anchor.fx * r.width - anchor.x;
-      viewer.scrollTop += r.top + anchor.fy * r.height - anchor.y;
-      anchor = null;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if (!anchor || !viewer || !sheet()) return;
+      const r=sheet().getBoundingClientRect();
+      viewer.scrollLeft+=r.left+anchor.fx*r.width-anchor.x;
+      viewer.scrollTop+=r.top+anchor.fy*r.height-anchor.y;
+      anchor=null;
     }));
   }
-
-  document.addEventListener("touchstart", touchStart, { capture: true, passive: false });
-  document.addEventListener("touchmove", touchMove, { capture: true, passive: false });
-  document.addEventListener("touchend", touchEnd, { capture: true, passive: false });
-  document.addEventListener("touchcancel", touchEnd, { capture: true, passive: false });
-  window.addEventListener("wheel", wheel, { capture: true, passive: false });
-  for (const t of ["gesturestart", "gesturechange", "gestureend"]) {
-    document.addEventListener(t, e => { if (gesture) e.preventDefault(); }, { passive: false });
-  }
-  for (const t of ["pointerdown", "pointermove"]) {
-    window.addEventListener(t, e => {
-      if (e.pointerType === "touch" && gesture && gesture.kind === "pinch") e.stopImmediatePropagation();
-    }, true);
-  }
-
-  window.pinchZoomBridge = {
-    register(v, ref) { viewer = v; dotnet = ref; },
-    reposition,
-    unregister(v) {
-      if (viewer === v) { viewer = null; dotnet = null; gesture = null; anchor = null; clearTimeout(wheelTimer); }
-    },
-    // F12 で状態確認用: pinchZoomBridge.status()
-    status() { return { viewer: !!viewer, dotnet: !!dotnet, sheet: !!sheet(), zoom: currentZoom() }; }
+  document.addEventListener('wheel',onWheel,{capture:true,passive:false});
+  document.addEventListener('touchstart',onStart,{capture:true,passive:false});
+  document.addEventListener('touchmove',onMove,{capture:true,passive:false});
+  document.addEventListener('touchend',onEnd,{capture:true,passive:false});
+  document.addEventListener('touchcancel',onEnd,{capture:true,passive:false});
+  for(const name of ['gesturestart','gesturechange','gestureend'])
+    document.addEventListener(name,e=>{if(state?.kind==='pinch')e.preventDefault();},{passive:false});
+  window.pinchZoomBridge={
+    register(v,ref){viewer=v;dotnet=ref;}, reposition,
+    unregister(v){if(v===viewer){viewer=null;dotnet=null;state=null;anchor=null;clearTimeout(wheelTimer);cancelAnimationFrame(raf);raf=0;}},
+    status(){return {viewer:!!viewer,dotnet:!!dotnet,sheet:!!sheet(),zoom:readZoom()};}
   };
 })();
