@@ -1,138 +1,143 @@
-// pinch.js v2 - iPad two-finger pinch zoom linked to the toolbar "%" zoom
-// Load after app.js in wwwroot/index.html:  <script src="js/pinch.js"></script>
+// pinch.js v4 - iPad pinch zoom + PC mouse-wheel zoom
+// Uses Inspect.razor v3 bridge: [JSInvokable] PinchSetZoom / pinchZoomBridge.*
 (function () {
   "use strict";
-  var touchCount = 0, st = null, busy = false;
+  const MIN = 0.1, MAX = 8;          // same range as SetZoom in Inspect.razor
+  const WHEEL_STEP = 1.1;            // one wheel notch = 10%
+  const WHEEL_COMMIT_MS = 180;       // redraw after the wheel stops
+  let viewer = null, dotnet = null;
+  let gesture = null;                // active pinch or wheel session
+  let anchor = null, committing = false, wheelTimer = null;
 
-  function isScrollable(el) {
-    var s = getComputedStyle(el);
-    return /(auto|scroll|hidden)/.test(s.overflow + s.overflowX + s.overflowY);
-  }
-  function findTargets(fromEl) {
-    var canvas = null, host = fromEl && fromEl.closest ? fromEl.closest("div") : null;
-    while (host && !canvas) { canvas = host.querySelector("canvas"); if (!canvas) host = host.parentElement; }
-    if (!canvas) return null;
-    var content = canvas.parentElement, vp = content.parentElement;
-    while (vp && vp !== document.body && !isScrollable(vp)) vp = vp.parentElement;
-    if (!vp || vp === document.body || !vp.contains(fromEl)) return null;
-    return { content: content, vp: vp };
-  }
-  // toolbar: the "95%" label and its "-" / "+" buttons
-  function findZoomUi() {
-    var all = document.querySelectorAll("span,div,button,label,b,strong");
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      if (el.children.length === 0 && /^\s*\d+(\.\d+)?\s*%\s*$/.test(el.textContent)) {
-        var box = el.parentElement;
-        for (var k = 0; k < 3 && box; k++) {
-          var btns = Array.prototype.filter.call(box.querySelectorAll("button"), function (b) {
-            return /^\s*[-−－+＋]\s*$/.test(b.textContent);
-          });
-          var minus = btns.find(function (b) { return /[-−－]/.test(b.textContent); });
-          var plus = btns.find(function (b) { return /[+＋]/.test(b.textContent); });
-          if (minus && plus) return { label: el, minus: minus, plus: plus };
-          box = box.parentElement;
-        }
-      }
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+  const distance = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const midpoint = t => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+  const sheet = () => viewer && viewer.querySelector(".sheet");
+
+  function zoomLabel() {
+    const bar = viewer?.parentElement?.querySelector(".view-bar");
+    for (const el of bar?.querySelectorAll(".pill span") || []) {
+      if (/^\d+(\.\d+)?%$/.test(el.textContent.trim())) return el;
     }
     return null;
   }
-  function pct(ui) { return parseFloat(ui.label.textContent) || 100; }
-  function setTransform(c, s) { c.style.transformOrigin = "0 0"; c.style.transform = s === 1 ? "" : "scale(" + s + ")"; }
-  function dist(t) { return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY); }
-  function mid(t) { return { x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 }; }
-  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function waitChange(ui, before) {
-    return new Promise(function (resolve) {
-      var t0 = Date.now();
-      (function chk() {
-        var lbl = findZoomUi(); if (lbl) ui.label = lbl.label;
-        if (pct(ui) !== before || Date.now() - t0 > 600) resolve(); else setTimeout(chk, 30);
-      })();
-    });
+  function currentZoom() {
+    const el = zoomLabel();
+    return el ? Number(el.textContent.trim().replace("%", "")) / 100 : 1;
   }
+  function showZoom(z) { const el = zoomLabel(); if (el) el.textContent = Math.round(z * 100) + "%"; }
 
-  document.addEventListener("touchstart", function (e) {
-    touchCount = e.touches.length;
-    if (e.touches.length !== 2 || busy) return;
-    var tg = findTargets(e.target), ui = findZoomUi();
-    if (!tg) return;
-    e.preventDefault();
-    var vpR = tg.vp.getBoundingClientRect(), cR = tg.content.getBoundingClientRect(), m = mid(e.touches);
-    st = {
-      tg: tg, ui: ui, d0: dist(e.touches) || 1, s: 1, p0: ui ? pct(ui) : 100,
-      labelText: ui ? ui.label.textContent : "",
-      ox: cR.left - vpR.left + tg.vp.scrollLeft, oy: cR.top - vpR.top + tg.vp.scrollTop,
-      px: m.x - cR.left, py: m.y - cR.top, mx: m.x, my: m.y
-    };
-  }, { passive: false, capture: true });
-
-  document.addEventListener("touchmove", function (e) {
-    touchCount = e.touches.length;
-    if (!st || e.touches.length !== 2) return;
-    e.preventDefault();
-    var s = st.d0 ? dist(e.touches) / st.d0 : 1;
-    var target = st.p0 * s;
-    if (target < 10) s = 10 / st.p0;            // keep within 10%-800%
-    if (target > 800) s = 800 / st.p0;
-    st.s = s;
-    setTransform(st.tg.content, s);
-    var vp = st.tg.vp, vpR = vp.getBoundingClientRect(), m = mid(e.touches);
-    st.mx = m.x; st.my = m.y;
-    vp.scrollLeft = st.ox + st.px * s - (m.x - vpR.left);
-    vp.scrollTop = st.oy + st.py * s - (m.y - vpR.top);
-    if (st.ui) st.ui.label.textContent = Math.round(st.p0 * s) + "%"; // live display
-  }, { passive: false, capture: true });
-
-  async function finish(p) {
-    var c = p.tg.content, vp = p.tg.vp;
-    // remember the drawing point under the fingers (fraction of drawing size)
-    var cR = c.getBoundingClientRect();
-    var fx = (p.mx - cR.left) / cR.width, fy = (p.my - cR.top) / cR.height;
-    setTransform(c, 1);
-    if (!p.ui) return;
-    p.ui.label.textContent = p.labelText;   // let Blazor own the label again
-    var ui = findZoomUi() || p.ui, target = p.p0 * p.s;
-    busy = true;
+  // start a zoom session anchored at screen point (x, y)
+  function begin(x, y) {
+    const el = sheet();
+    if (!el) return null;
+    const r = el.getBoundingClientRect(), z = currentZoom();
+    return { el, z0: z, zoom: z, fx: clamp((x - r.left) / r.width, 0, 1), fy: clamp((y - r.top) / r.height, 0, 1), x, y };
+  }
+  // preview with CSS scale, keep the anchor point under the cursor / fingers
+  function preview(g) {
+    g.el.style.transformOrigin = "0 0";
+    g.el.style.transform = `scale(${g.zoom / g.z0})`;
+    const r = g.el.getBoundingClientRect();
+    viewer.scrollLeft += r.left + g.fx * r.width - g.x;
+    viewer.scrollTop += r.top + g.fy * r.height - g.y;
+    showZoom(g.zoom);
+  }
+  // hand the exact zoom to Blazor (re-renders the PDF sharply)
+  async function commit(g) {
+    if (!dotnet) return;
+    committing = true;
+    anchor = { fx: g.fx, fy: g.fy, x: g.x, y: g.y };
     try {
-      for (var i = 0; i < 40; i++) {
-        var cur = pct(ui);
-        var up = target > cur;
-        var btn = up ? ui.plus : ui.minus;
-        if (btn.disabled) break;
-        btn.click();
-        await waitChange(ui, cur);
-        var now = pct(ui);
-        if (now === cur) break;                              // reached limit
-        if ((up && now >= target) || (!up && now <= target)) {
-          if (Math.abs(now - target) > Math.abs(cur - target)) { // overshoot: go back one step
-            (up ? ui.minus : ui.plus).click(); await waitChange(ui, now);
-          }
-          break;
-        }
-        ui = findZoomUi() || ui;
-      }
-      await sleep(120);                                      // wait for PDF re-render
-      var tg = findTargets(vp) ? findTargets(vp) : p.tg;
-      var r = (tg.content || c).getBoundingClientRect();
-      vp.scrollLeft += (r.left + fx * r.width) - p.mx;
-      vp.scrollTop += (r.top + fy * r.height) - p.my;
-    } finally { busy = false; }
+      await dotnet.invokeMethodAsync("PinchSetZoom", g.zoom);
+    } catch (err) {
+      console.error("Zoom failed", err);
+      anchor = null;
+    } finally {
+      g.el.style.transform = "";
+      committing = false;
+    }
   }
 
-  function end(e) {
-    touchCount = e.touches.length;
-    if (st && e.touches.length < 2) { var p = st; st = null; finish(p); }
+  // ---------- iPad: two-finger pinch ----------
+  function touchStart(e) {
+    if (!viewer || !viewer.contains(e.target) || e.touches.length !== 2 || committing) return;
+    const m = midpoint(e.touches);
+    const g = begin(m.x, m.y);
+    if (!g) return;
+    e.preventDefault();
+    g.kind = "pinch"; g.d0 = distance(e.touches) || 1;
+    gesture = g;
   }
-  document.addEventListener("touchend", end, true);
-  document.addEventListener("touchcancel", end, true);
+  function touchMove(e) {
+    if (!gesture || gesture.kind !== "pinch" || e.touches.length !== 2) return;
+    e.preventDefault();
+    const m = midpoint(e.touches);
+    gesture.x = m.x; gesture.y = m.y;
+    gesture.zoom = clamp(gesture.z0 * distance(e.touches) / gesture.d0, MIN, MAX);
+    preview(gesture);
+  }
+  function touchEnd(e) {
+    if (!gesture || gesture.kind !== "pinch" || e.touches.length >= 2) return;
+    const g = gesture; gesture = null;
+    commit(g);
+  }
 
-  ["pointerdown", "pointermove"].forEach(function (type) {
-    window.addEventListener(type, function (e) {
-      if (e.pointerType === "touch" && (touchCount >= 2 || st)) e.stopImmediatePropagation();
+  // ---------- PC: mouse wheel ----------
+  function wheel(e) {
+    if (!viewer || !viewer.contains(e.target) || committing) return;
+    if (!sheet()) return;
+    e.preventDefault();
+    if (!gesture || gesture.kind !== "wheel") {
+      const g = begin(e.clientX, e.clientY);
+      if (!g) return;
+      g.kind = "wheel";
+      gesture = g;
+    }
+    const g = gesture;
+    g.x = e.clientX; g.y = e.clientY;
+    // deltaY < 0 = wheel up = zoom in. Trackpads send small deltas, so scale by size.
+    const notches = clamp(-e.deltaY / (e.deltaMode === 1 ? 3 : 100), -5, 5);
+    g.zoom = clamp(g.zoom * Math.pow(WHEEL_STEP, notches), MIN, MAX);
+    preview(g);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => {
+      if (gesture === g) { gesture = null; commit(g); }
+    }, WHEEL_COMMIT_MS);
+  }
+
+  function reposition() {
+    if (!anchor || !viewer) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = sheet();
+      if (!anchor || !el) { anchor = null; return; }
+      const r = el.getBoundingClientRect();
+      viewer.scrollLeft += r.left + anchor.fx * r.width - anchor.x;
+      viewer.scrollTop += r.top + anchor.fy * r.height - anchor.y;
+      anchor = null;
+    }));
+  }
+
+  document.addEventListener("touchstart", touchStart, { capture: true, passive: false });
+  document.addEventListener("touchmove", touchMove, { capture: true, passive: false });
+  document.addEventListener("touchend", touchEnd, { capture: true, passive: false });
+  document.addEventListener("touchcancel", touchEnd, { capture: true, passive: false });
+  document.addEventListener("wheel", wheel, { capture: true, passive: false });
+  for (const t of ["gesturestart", "gesturechange", "gestureend"]) {
+    document.addEventListener(t, e => { if (gesture) e.preventDefault(); }, { passive: false });
+  }
+  // stop the one-finger drag pan from reacting while two fingers are down
+  for (const t of ["pointerdown", "pointermove"]) {
+    window.addEventListener(t, e => {
+      if (e.pointerType === "touch" && gesture && gesture.kind === "pinch") e.stopImmediatePropagation();
     }, true);
-  });
-  ["gesturestart", "gesturechange", "gestureend"].forEach(function (type) {
-    document.addEventListener(type, function (e) { e.preventDefault(); }, { passive: false });
-  });
+  }
+
+  window.pinchZoomBridge = {
+    register(v, ref) { viewer = v; dotnet = ref; },
+    reposition,
+    unregister(v) {
+      if (viewer === v) { viewer = null; dotnet = null; gesture = null; anchor = null; clearTimeout(wheelTimer); }
+    }
+  };
 })();
