@@ -1,0 +1,69 @@
+/* ===== iPad横向き向けレイアウト（図面画面だけに適用） ===== */
+.ipad-layout { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+
+/* 上部ツールバー */
+.ipad-layout .toolbar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  background: #1e3a5f; color: #fff; padding: 6px 10px; min-height: 56px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; flex: 0 0 auto;
+}
+.ipad-layout .tb-group { display: flex; align-items: center; gap: 4px; padding-right: 8px; margin-right: 4px; border-right: 1px solid rgba(255,255,255,.25); }
+.ipad-layout .tb-group:last-child { border-right: none; }
+.ipad-layout .grow { flex: 1 1 auto; }
+.ipad-layout .tb-btn {
+  position: relative; min-width: 44px; height: 44px; padding: 0 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 22px; line-height: 1; color: #fff; text-decoration: none;
+  background: transparent; border: 1px solid transparent; border-radius: 10px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; white-space: nowrap;
+}
+.ipad-layout .tb-btn:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+.ipad-layout .tb-btn.on { background: rgba(255,255,255,.22); border-color: rgba(255,255,255,.55); }
+.ipad-layout .tb-btn.primary { background: #2563eb; }
+.ipad-layout .tb-btn.primary.on { background: #1d4ed8; border-color: #fff; }
+.ipad-layout .tb-btn:disabled { opacity: .35; cursor: default; }
+.ipad-layout .tb-text { min-width: 52px; text-align: center; font-size: 15px; font-weight: 600; }
+.ipad-layout .tb-title { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; padding-left: 4px; }
+.ipad-layout .tb-badge {
+  position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 4px;
+  font-size: 11px; line-height: 18px; border-radius: 9px; background: #ef4444; color: #fff;
+}
+.ipad-layout .tb-btn.save.dirty::after {
+  content: ""; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px;
+  border-radius: 50%; background: #f59e0b; border: 2px solid #1e3a5f;
+}
+
+/* 図面エリア（画面いっぱい） */
+.ipad-layout .stage { position: relative; flex: 1 1 auto; min-height: 0; }
+.ipad-layout .viewer { position: absolute; inset: 0; overflow: auto; background: #e5e7eb; }
+.ipad-layout .viewer .empty { display: flex; height: 100%; align-items: center; justify-content: center; color: #555; padding: 20px; text-align: center; }
+
+/* モード表示 */
+.ipad-layout .mode-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20;
+  background: #2563eb; color: #fff; padding: 8px 16px; border-radius: 20px;
+  font-size: 14px; font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.25); pointer-events: none;
+}
+
+/* ドロワー（図面の上に重ねる＝図面の位置・大きさは変わらない） */
+.ipad-layout .drawer {
+  position: absolute; top: 0; bottom: 0; z-index: 30; background: #fff;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px;
+  box-shadow: 0 0 16px rgba(0,0,0,.25); transition: transform .22s ease;
+}
+.ipad-layout .drawer.left  { left: 0;  width: 280px; transform: translateX(-105%); }
+.ipad-layout .drawer.right { right: 0; width: min(380px, 34%); transform: translateX(105%); }
+.ipad-layout .drawer.open  { transform: translateX(0); }
+.ipad-layout .drawer-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 16px; margin-bottom: 10px; }
+.ipad-layout .drawer-close {
+  width: 44px; height: 44px; font-size: 20px; border: none; background: transparent;
+  border-radius: 10px; cursor: pointer; color: #374151;
+}
+.ipad-layout .drawer-close:hover { background: #f3f4f6; }
+.ipad-layout .drawer .drawing-list { margin-top: 10px; }
+
+/* iPad縦向き：指摘詳細は下から */
+@media (orientation: portrait) and (max-width: 900px) {
+  .ipad-layout .drawer.right { top: auto; left: 0; right: 0; width: auto; height: 55%; transform: translateY(105%); border-radius: 14px 14px 0 0; }
+  .ipad-layout .drawer.right.open { transform: translateY(0); }
+}

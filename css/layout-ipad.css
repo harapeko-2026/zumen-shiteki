@@ -67,3 +67,12 @@
   .ipad-layout .drawer.right { top: auto; left: 0; right: 0; width: auto; height: 55%; transform: translateY(105%); border-radius: 14px 14px 0 0; }
   .ipad-layout .drawer.right.open { transform: translateY(0); }
 }
+
+/* layout v2: clear pin action and fixed issue registration footer */
+.ipad-layout .tb-action-label { font-size: 12px; font-weight: 700; margin-left: 2px; }
+.ipad-layout .drawer.right { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+.ipad-layout .drawer.right .detail-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 14px; }
+.ipad-layout .drawer.right .detail-action-bar { flex: 0 0 auto; position: relative; display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 0 max(12px, env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid #d1d5db; box-shadow: 0 -3px 12px rgba(0,0,0,.06); }
+.ipad-layout .drawer.right .detail-action-bar .btn { min-height: 44px; min-width: 108px; font-weight: 700; }
+.ipad-layout .drawer.right .detail-action-bar .btn.primary { flex: 1 1 auto; }
+.ipad-layout .drawer.right .saved-state { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; color: #15803d; font-weight: 700; }
