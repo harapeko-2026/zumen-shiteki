@@ -1,5 +1,7 @@
-// 手書き書き込み（図面・写真共通）。
+// 手書き書き込み（図面・写真共通） v2
 // 線の座標・太さは canvas の幅・高さに対する比率（0～1）で保持するので、拡大・縮小しても図面に付いたまま。
+// v2：図面の書き込み中は、マウス・ペン・1本指の操作を最優先で受け取り、
+//     図面のドラッグ移動（app.js 側の処理）に渡さないようにした。
 const all = new Set();
 const states = new WeakMap();
 const MAX_PIXELS = 12_000_000;   // iPad Safari の canvas 上限対策
@@ -15,7 +17,7 @@ function state(canvas) {
   states.set(canvas, s); all.add(s);
   s.ro = new ResizeObserver(() => redraw(s));
   s.ro.observe(canvas);
-  bind(s, canvas);
+  bindCapture(s);
   return s;
 }
 
@@ -26,8 +28,57 @@ function rel(s, e) {
   return [r5((e.clientX - r.left) / (r.width || 1)), r5((e.clientY - r.top) / (r.height || 1))];
 }
 
-function bind(s, el) {
-  const opt = { signal: s.ac.signal };
+/**
+ * 図面用：window の「捕捉段階」でイベントを先に受け取り、他の処理（図面のドラッグ移動など）へ渡さない。
+ * 2本指の拡大・移動（pinch.js はタッチイベントを使用）は妨げない。
+ */
+function bindCapture(s) {
+  const opt = { capture: true, passive: false, signal: s.ac.signal };
+  const onCanvas = e => s.enabled && e.target === s.canvas;
+  const tracking = e => s.enabled && s.pointers.has(e.pointerId);
+
+  window.addEventListener('pointerdown', e => {
+    if (!onCanvas(e)) return;
+    e.stopPropagation();
+    down(s, e);
+  }, opt);
+  window.addEventListener('pointermove', e => {
+    if (!tracking(e)) return;
+    e.stopPropagation();
+    move(s, e);
+  }, opt);
+  window.addEventListener('pointerup', e => {
+    if (!tracking(e)) return;
+    e.stopPropagation();
+    up(s, e);
+  }, opt);
+  window.addEventListener('pointercancel', e => {
+    if (!tracking(e)) return;
+    e.stopPropagation();
+    up(s, e, true);
+  }, opt);
+
+  // マウスの互換イベントでドラッグ移動している場合の対策
+  for (const n of ['mousedown', 'mousemove', 'mouseup']) {
+    window.addEventListener(n, e => {
+      if (!s.enabled) return;
+      if (e.target === s.canvas || s.cur) { e.stopPropagation(); e.preventDefault(); }
+    }, opt);
+  }
+  // 1本指のタッチは書き込み専用（2本指はそのまま pinch.js へ）
+  for (const n of ['touchstart', 'touchmove']) {
+    window.addEventListener(n, e => {
+      if (!s.enabled || e.touches.length !== 1) return;
+      if (e.target === s.canvas || s.cur) { e.stopPropagation(); e.preventDefault(); }
+    }, opt);
+  }
+  // ドラッグ（画像の掴み移動など）を起こさない
+  window.addEventListener('dragstart', e => { if (onCanvas(e)) e.preventDefault(); }, opt);
+}
+
+/** 写真用：書き込み画面（stage）全体で受け取る */
+function bindStage(s, el) {
+  const opt = { signal: s.ac.signal, passive: false };
   el.addEventListener('pointerdown', e => down(s, e), opt);
   el.addEventListener('pointermove', e => move(s, e), opt);
   el.addEventListener('pointerup', e => up(s, e), opt);
@@ -56,7 +107,7 @@ function move(s, e) {
   if (s.photo && s.pointers.size >= 2) { gestureMove(s); return; }
   if (!s.cur || s.cur.id !== e.pointerId) return;
   e.preventDefault();
-  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
   const pts = s.cur.stroke.points;
   for (const ev of (evs.length ? evs : [e])) {
     const [x, y] = rel(s, ev);
@@ -69,11 +120,17 @@ function move(s, e) {
 
 function up(s, e, cancel) {
   s.pointers.delete(e.pointerId);
+  try { s.surface.releasePointerCapture(e.pointerId); } catch { }
   if (s.photo && s.pointers.size < 2) s.photo.g = null;
   if (!s.cur || s.cur.id !== e.pointerId) return;
   const st = s.cur.stroke; s.cur = null;
   if (cancel) { redraw(s); return; }
-  if (st.points.length === 2) st.points.push(st.points[0] + 0.0002, st.points[1]);   // タップは点
+  // 離した位置も確実に記録
+  if (e.clientX || e.clientY) {
+    const [x, y] = rel(s, e), p = st.points;
+    if (Math.abs(x - p[p.length - 2]) >= 0.0004 || Math.abs(y - p[p.length - 1]) >= 0.0004) p.push(x, y);
+  }
+  if (st.points.length === 2) st.points.push(st.points[0] + 0.0002, st.points[1]);   // クリック・タップは点
   s.strokes.push(st);
   redraw(s);
 }
@@ -170,7 +227,7 @@ export async function openPhoto(stage, wrap, img, canvas, strokes, color, px) {
   const s = state(canvas);
   // 写真では描画もジェスチャーも stage（画面全体）で受ける
   s.ac.abort(); s.ac = new AbortController();
-  s.surface = stage; bind(s, stage);
+  s.surface = stage; bindStage(s, stage);
   const opt = { signal: s.ac.signal, passive: false };
   for (const n of ['gesturestart', 'gesturechange', 'gestureend']) stage.addEventListener(n, e => e.preventDefault(), opt);
   stage.addEventListener('wheel', e => {
